@@ -917,13 +917,39 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
 
 
+    // v1.0.9: WebView inside a guest reads checkSelfPermission(INTERNET);
+    // a DENIED answer sets blockNetworkLoads and every page fails with
+    // net::ERR_CACHE_MISS (Meta Account / accountscenter.meta.com, still
+    // failing on her phone 2026-12-22 despite the host-identity rewrite).
+    // The host app holds INTERNET + ACCESS_NETWORK_STATE and guest
+    // traffic runs under the host uid, so GRANTED is the truthful answer
+    // on every permission-query door. Logged once per door so the phone
+    // test proves which door WebView used.
+    private static boolean isNetworkPermission(String permission) {
+        return "android.permission.INTERNET".equals(permission)
+                || "android.permission.ACCESS_NETWORK_STATE".equals(permission);
+    }
+
+    private static final java.util.Set<String> sLoggedPermDoors =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    private static void logNetworkGrant(String door, String permission) {
+        if (sLoggedPermDoors.add(door + ":" + permission)) {
+            DiagLog.log("perm-fix: " + permission + " granted via " + door);
+        }
+    }
+
     @ProxyMethod("checkPermission")
     public static class SimpleAudioPermissionHook extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String permission = (String) args[0];
             String packageName = (String) args[1];
-            
+
+            if (isNetworkPermission(permission)) {
+                logNetworkGrant("PackageManager.checkPermission", permission);
+                return PackageManager.PERMISSION_GRANTED;
+            }
             
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "SimpleAudioPermissionHook: Granting audio permission: " + permission + " to " + packageName);
@@ -955,7 +981,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String permission = (String) args[0];
             String packageName = (String) args[1];
-            
+
+            if (isNetworkPermission(permission)) {
+                logNetworkGrant("PackageManager.checkSelfPermission", permission);
+                return PackageManager.PERMISSION_GRANTED;
+            }
             
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "CheckSelfPermission: Granting audio permission: " + permission + " to " + packageName);
@@ -985,6 +1015,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class CheckUidPermission extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String permission = args != null && args.length > 0 && args[0] instanceof String
+                    ? (String) args[0] : null;
+            if (isNetworkPermission(permission)) {
+                logNetworkGrant("PackageManager.checkUidPermission", permission);
+                return PackageManager.PERMISSION_GRANTED;
+            }
             // Same host-identity rewrite as checkPermission above: the
             // virtual uid is unknown to the real PMS and reads as DENIED.
             MethodParameterUtils.replaceAppUid(args);

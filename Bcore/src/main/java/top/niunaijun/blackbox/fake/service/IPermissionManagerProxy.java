@@ -76,24 +76,48 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
      * app loaded it fine). Rewrite the query to the host identity, whose
      * real permissions the PMS can actually answer. Fix ported from
      * ZiTanIOI's fork, which documents this exact error.
+     *
+     * v1.0.9 (2026-12-22): her video proved ERR_CACHE_MISS STILL happens
+     * with the rewrite in place, so some check path either bypasses the
+     * rewrite or the rewrite misses (e.g. the Android 14+ device-aware
+     * checkPermissionForDevice, which was not hooked at all). For the
+     * two normal network permissions the answer is simply GRANTED -
+     * truthful, since the host app holds them and guest traffic
+     * physically runs under the host uid - on EVERY query door, with a
+     * once-per-door DiagLog line so the next phone test proves which
+     * door WebView actually used.
      */
+    private static boolean isNetworkPermission(String permission) {
+        return "android.permission.INTERNET".equals(permission)
+                || "android.permission.ACCESS_NETWORK_STATE".equals(permission);
+    }
+
+    private static final java.util.Set<String> sLoggedPermDoors =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    private static void logNetworkGrant(String door, String permission) {
+        if (sLoggedPermDoors.add(door + ":" + permission)) {
+            DiagLog.log("perm-fix: " + permission + " granted via " + door);
+        }
+    }
+
+    private static String permissionArg(Object[] args) {
+        return args != null && args.length > 0 && args[0] instanceof String
+                ? (String) args[0] : null;
+    }
+
     @ProxyMethod("checkPermission")
     public static class CheckPermission extends MethodHook {
-        private static boolean sLoggedInternetFix;
-
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            boolean isInternet = args != null && args.length > 0
-                    && "android.permission.INTERNET".equals(args[0]);
-            String origPkg = MethodParameterUtils.replaceFirstAppPkg(args);
-            MethodParameterUtils.replaceAppUid(args);
-            Object result = method.invoke(who, args);
-            if (isInternet && !sLoggedInternetFix) {
-                sLoggedInternetFix = true;
-                DiagLog.log("perm-fix: INTERNET checkPermission (pkg=" + origPkg
-                        + ") answered as host -> " + result);
+            String permission = permissionArg(args);
+            if (isNetworkPermission(permission)) {
+                logNetworkGrant("PermissionManager.checkPermission", permission);
+                return PackageManager.PERMISSION_GRANTED;
             }
-            return result;
+            MethodParameterUtils.replaceFirstAppPkg(args);
+            MethodParameterUtils.replaceAppUid(args);
+            return method.invoke(who, args);
         }
     }
 
@@ -101,6 +125,41 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
     public static class CheckUidPermission extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String permission = permissionArg(args);
+            if (isNetworkPermission(permission)) {
+                logNetworkGrant("PermissionManager.checkUidPermission", permission);
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            MethodParameterUtils.replaceAppUid(args);
+            return method.invoke(who, args);
+        }
+    }
+
+    // Android 14+ device-aware variants; unhooked before v1.0.9, so a
+    // guest-identity query went straight to the real PMS and read DENIED.
+    @ProxyMethod("checkPermissionForDevice")
+    public static class CheckPermissionForDevice extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String permission = permissionArg(args);
+            if (isNetworkPermission(permission)) {
+                logNetworkGrant("PermissionManager.checkPermissionForDevice", permission);
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            MethodParameterUtils.replaceAppUid(args);
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("checkUidPermissionForDevice")
+    public static class CheckUidPermissionForDevice extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String permission = permissionArg(args);
+            if (isNetworkPermission(permission)) {
+                logNetworkGrant("PermissionManager.checkUidPermissionForDevice", permission);
+                return PackageManager.PERMISSION_GRANTED;
+            }
             MethodParameterUtils.replaceAppUid(args);
             return method.invoke(who, args);
         }

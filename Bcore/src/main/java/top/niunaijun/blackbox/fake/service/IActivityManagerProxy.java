@@ -798,12 +798,38 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
+    // v1.0.9: WebView inside a guest reads checkSelfPermission(INTERNET)
+    // (Context.checkPermission lands here); a DENIED answer sets
+    // blockNetworkLoads and every page fails with net::ERR_CACHE_MISS
+    // (Meta Account / accountscenter.meta.com, still failing on her
+    // phone 2026-12-22). The host app holds INTERNET +
+    // ACCESS_NETWORK_STATE and guest traffic runs under the host uid,
+    // so GRANTED is the truthful answer. Logged once per door so the
+    // phone test proves which door WebView used.
+    private static boolean isNetworkPermission(String permission) {
+        return "android.permission.INTERNET".equals(permission)
+                || "android.permission.ACCESS_NETWORK_STATE".equals(permission);
+    }
+
+    private static final java.util.Set<String> sLoggedPermDoors =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    private static void logNetworkGrant(String door, String permission) {
+        if (sLoggedPermDoors.add(door + ":" + permission)) {
+            DiagLog.log("perm-fix: " + permission + " granted via " + door);
+        }
+    }
+
     @ProxyMethod("checkPermission")
     public static class checkPermission extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             MethodParameterUtils.replaceLastUid(args);
             String permission = (String) args[0];
+            if (isNetworkPermission(permission)) {
+                logNetworkGrant("ActivityManager.checkPermission", permission);
+                return PackageManager.PERMISSION_GRANTED;
+            }
             if (permission.equals(Manifest.permission.ACCOUNT_MANAGER)
                     || permission.equals(Manifest.permission.SEND_SMS)) {
                 return PackageManager.PERMISSION_GRANTED;
@@ -825,7 +851,22 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
-    
+    // Android 14+ device-aware variant; unhooked before v1.0.9.
+    @ProxyMethod("checkPermissionForDevice")
+    public static class checkPermissionForDevice extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String permission = args != null && args.length > 0 && args[0] instanceof String
+                    ? (String) args[0] : null;
+            if (isNetworkPermission(permission)) {
+                logNetworkGrant("ActivityManager.checkPermissionForDevice", permission);
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            MethodParameterUtils.replaceAppUid(args);
+            return method.invoke(who, args);
+        }
+    }
+
     private static boolean isAudioPermission(String permission) {
         if (permission == null) return false;
         return permission.equals(Manifest.permission.RECORD_AUDIO)
