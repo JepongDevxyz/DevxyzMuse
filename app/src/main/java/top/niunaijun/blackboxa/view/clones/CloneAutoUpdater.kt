@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.utils.DiagLog
 import top.niunaijun.blackboxa.R
+import top.niunaijun.blackboxa.data.CloneRecord
 import top.niunaijun.blackboxa.data.CloneRegistry
 import java.util.Collections
 
@@ -74,6 +75,15 @@ import java.util.Collections
  * check is user-initiated, so it bypasses the throttle - but it never
  * runs at the same time as the automatic check (shared guard), and it
  * never stamps the auto throttle either.
+ *
+ * v1.0.8 (her order 2026-12-22: "May notice toast card sana kapag
+ * successful na update ang cloned example Name: Muse 3 Successfully
+ * Updated/Muse Jepong Successfully Updated"): when a clone really
+ * updates, a notice toast names THAT clone - "Name: Muse 3
+ * Successfully Updated" - one toast per updated clone, in both the
+ * launch path and the Play Store background path (the old generic
+ * "Na-update ang clone" toast is gone). The manual Check update
+ * success toast names the clone too, with the from -> to versions.
  */
 object CloneAutoUpdater {
 
@@ -95,13 +105,13 @@ object CloneAutoUpdater {
 
     /** Entry from ClonesActivity.onCreate: throttled, runs when the engine is ready. */
     fun check(activity: Activity) {
-        schedule(activity.applicationContext, maxWaitMs = 60_000L, allowToast = true)
+        schedule(activity.applicationContext, maxWaitMs = 60_000L)
     }
 
     /** Entry from MuseUpdateReceiver: throttle bypassed, short engine wait. */
     fun checkNow(context: Context, onDone: (() -> Unit)? = null) {
         clearThrottle(context)
-        schedule(context.applicationContext, maxWaitMs = 8_000L, allowToast = false, onDone = onDone)
+        schedule(context.applicationContext, maxWaitMs = 8_000L, onDone = onDone)
     }
 
     fun clearThrottle(context: Context) {
@@ -111,7 +121,33 @@ object CloneAutoUpdater {
 
     // ------------------------------------------------------------------
     // v1.0.7: per-clone version display + manual "Check update"
+    // v1.0.8: success notice toast naming the clone
     // ------------------------------------------------------------------
+
+    /**
+     * The name she sees for a clone: her custom name when she set one
+     * ("Muse Jepong"), otherwise "<host label> <number>" ("Muse 3") -
+     * the same rule ClonesActivity uses for the list.
+     */
+    private fun displayNameOf(context: Context, record: CloneRecord): String {
+        record.customName?.let { return it }
+        val label = try {
+            val pm = context.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(record.packageName, 0)).toString()
+        } catch (e: Exception) {
+            "Muse"
+        }
+        return label + " " + record.number
+    }
+
+    private fun displayNameOf(context: Context, userId: Int): String {
+        val record = try {
+            CloneRegistry(context).loadRecords().firstOrNull { it.userId == userId }
+        } catch (e: Exception) {
+            null
+        }
+        return record?.let { displayNameOf(context, it) } ?: "Muse"
+    }
 
     // UserIds with a manual check in flight. A manual check never runs
     // at the same time as the automatic check, and two manual checks
@@ -195,7 +231,12 @@ object CloneAutoUpdater {
                     )
                     is SingleResult.Updated -> toast(
                         appContext,
-                        appContext.getString(R.string.clone_check_updated, outcome.from, outcome.to)
+                        appContext.getString(
+                            R.string.clone_check_updated_named,
+                            displayNameOf(appContext, userId),
+                            outcome.from,
+                            outcome.to
+                        )
                     )
                     SingleResult.StillStale -> toast(appContext, R.string.clone_check_failed)
                     SingleResult.NotInstalled -> toast(appContext, R.string.clone_check_not_installed)
@@ -294,7 +335,6 @@ object CloneAutoUpdater {
     private fun schedule(
         appContext: Context,
         maxWaitMs: Long,
-        allowToast: Boolean,
         onDone: (() -> Unit)? = null
     ) {
         if (runningThisSession) {
@@ -339,14 +379,21 @@ object CloneAutoUpdater {
                     if (result.answered) {
                         prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
                     }
-                    if (allowToast && result.updated > 0) {
-                        val msg = if (result.updated == 1) {
-                            "Na-update ang clone sa bagong Muse"
-                        } else {
-                            "Na-update ang " + result.updated + " clones sa bagong Muse"
-                        }
+                    // v1.0.8 (her order): a notice toast naming EACH
+                    // clone that really updated - "Name: Muse 3
+                    // Successfully Updated" - in both the launch path
+                    // and the Play Store background path. Android queues
+                    // the toasts, so several updated clones show one
+                    // after another, each naming its clone.
+                    if (result.updatedNames.isNotEmpty()) {
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
+                            for (name in result.updatedNames) {
+                                Toast.makeText(
+                                    appContext,
+                                    appContext.getString(R.string.clone_updated_notice, name),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -394,14 +441,16 @@ object CloneAutoUpdater {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
         else info.versionCode.toLong()
 
-    private data class CheckResult(val updated: Int, val answered: Boolean)
+    // updatedNames: display names of the clones that really updated
+    // (re-read version proved it) - the v1.0.8 notice toasts name them.
+    private data class CheckResult(val updatedNames: List<String>, val answered: Boolean)
 
     private fun runUpdate(context: Context): CheckResult {
         val hostInfo = try {
             context.packageManager.getPackageInfo(MUSE_PACKAGE, 0)
         } catch (e: Exception) {
             DiagLog.log("clone-auto-update: host Muse not installed, skip")
-            return CheckResult(0, true)
+            return CheckResult(emptyList(), true)
         }
         val hostVersion = versionOf(hostInfo)
 
@@ -409,10 +458,10 @@ object CloneAutoUpdater {
             .filter { it.packageName == MUSE_PACKAGE }
         if (records.isEmpty()) {
             DiagLog.log("clone-auto-update: check host=" + hostVersion + " no clones")
-            return CheckResult(0, true)
+            return CheckResult(emptyList(), true)
         }
 
-        var updated = 0
+        val updatedNames = mutableListOf<String>()
         var answered = false
         val core = BlackBoxCore.get()
         for (record in records) {
@@ -468,7 +517,7 @@ object CloneAutoUpdater {
                         " msg=" + result.msg +
                         (if (reallyUpdated) "" else " STILL STALE")
                 )
-                if (reallyUpdated) updated++
+                if (reallyUpdated) updatedNames.add(displayNameOf(context, record))
             } catch (e: Exception) {
                 // One bad clone must not stop the others.
                 DiagLog.log(
@@ -476,7 +525,7 @@ object CloneAutoUpdater {
                 )
             }
         }
-        return CheckResult(updated, answered)
+        return CheckResult(updatedNames, answered)
     }
 }
 

@@ -1,6 +1,9 @@
 package top.niunaijun.blackboxa.view.clones
 
 import android.app.Activity
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -154,6 +157,10 @@ class ClonesActivity : BaseActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when (item.itemId) {
+            R.id.menu_refresh -> {
+                showRefreshDialog()
+                true
+            }
             R.id.menu_profiles -> {
                 MainActivity.start(this)
                 true
@@ -329,8 +336,72 @@ class ClonesActivity : BaseActivity() {
                     false
                 }
             }
-            if (!ok) toast(R.string.start_fail)
+            if (!ok) {
+                DiagLog.log(
+                    "launch-clone: FAILED userId=" + record.userId +
+                        " pkg=" + record.packageName
+                )
+                // v1.0.8 (her order): put the fix where the problem
+                // appears. The proven remedy for Launch Failed is a
+                // process restart (Force Stop, 2026-11-09) - offer
+                // Refresh app right here instead of a dead-end toast.
+                MaterialDialog(this@ClonesActivity).show {
+                    title(res = R.string.launch_failed_title)
+                    message(text = getString(R.string.launch_failed_hint, displayName(record)))
+                    positiveButton(res = R.string.refresh_app) { refreshApp() }
+                    negativeButton(res = R.string.cancel)
+                }
+            }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // v1.0.8: Refresh app (her order 2026-12-22: "Lumalabas din launch
+    // failed lagyan mo ng refresh app sa loob ng app para maayos")
+    //
+    // The proven fix for Launch Failed (2026-11-09) was Force Stop:
+    // the engine service state goes stale and only a fresh process
+    // clears it. The engine runs in this same process (no
+    // android:process in the manifest, and BlackBoxCore has no
+    // engine-restart API), so Refresh does the in-app equivalent of
+    // Force Stop + reopen: schedule a relaunch of this activity
+    // ~300ms out, then exit the process. Clones and sign-ins are
+    // untouched - only the process restarts.
+    // ------------------------------------------------------------------
+
+    private fun showRefreshDialog() {
+        MaterialDialog(this).show {
+            title(res = R.string.refresh_app)
+            message(res = R.string.refresh_app_hint)
+            positiveButton(res = R.string.refresh_app) { refreshApp() }
+            negativeButton(res = R.string.cancel)
+        }
+    }
+
+    private fun refreshApp() {
+        DiagLog.log("refresh-app: restarting DevxyzMuse process (Launch Failed fix)")
+        val intent = Intent(this, ClonesActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        val pending = PendingIntent.getActivity(
+            this, 0, intent,
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alarm = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val triggerAt = System.currentTimeMillis() + 300L
+        try {
+            alarm.setExactAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pending)
+        } catch (e: Exception) {
+            // Exact alarms can be denied on newer Android; an inexact
+            // alarm still relaunches us, just possibly a bit later.
+            try {
+                alarm.setAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pending)
+            } catch (e2: Exception) {
+                DiagLog.log("refresh-app: alarm failed " + e2)
+            }
+        }
+        finishAffinity()
+        Runtime.getRuntime().exit(0)
     }
 
     private fun deleteClone(record: CloneRecord) {

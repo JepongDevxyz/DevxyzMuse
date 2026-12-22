@@ -82,9 +82,14 @@
     <string name="clone_version_unknown">App version: hindi makuha</string>
     <string name="clone_check_update">Check update</string>
     <string name="clone_check_up_to_date">Naka-update na ang clone na ito (%s)</string>
-    <string name="clone_check_updated">Na-update ang clone: %s → %s</string>
+    <string name="clone_updated_notice">Name: %s Successfully Updated</string>
+    <string name="clone_check_updated_named">Name: %s Successfully Updated (%s → %s)</string>
     <string name="clone_check_failed">Hindi na-update ang clone — tingnan ang Diagnostic Log</string>
     <string name="clone_check_busy">May check na tumatakbo, sandali lang</string>
     <string name="clone_check_unknown">Hindi pa makuha ang version ng clone, subukan ulit mamaya</string>
     <string name="clone_check_not_installed">Hindi naka-install ang clone na ito</string>
+    <string name="refresh_app">Refresh app</string>
+    <string name="refresh_app_hint">Ire-restart ang DevxyzMuse para maayos ang Launch Failed. Hindi mabubura ang mga clone at sign-in mo.</string>
+    <string name="launch_failed_title">Launch Failed</string>
+    <string name="launch_failed_hint">Hindi ma-open ang %s. Kadalasan, naaayos ito ng Refresh app.</string>
 </resources>
